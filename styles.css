@@ -348,6 +348,9 @@ textarea { resize: vertical; }
 input[type="range"] { width: 100%; accent-color: var(--accent); }
 input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
 
+.with-all { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.with-all button { font-size: 12px; }
+
 .pair { display: grid; grid-template-columns: 1fr 84px; gap: 8px; align-items: center; }
 .pair input[type="number"] { width: 84px; }
 .pair-wide { grid-template-columns: minmax(0, 1fr) auto; }

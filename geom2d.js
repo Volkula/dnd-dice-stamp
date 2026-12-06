@@ -1,6 +1,6 @@
 // 2D contours for text and SVG. Y grows down in source data; callers flip to Y-up.
 
-import { AppError } from './i18n.js?v=15';
+import { AppError } from './i18n.js?v=16';
 
 const NUM = '[-+]?(?:\\d*\\.\\d+|\\d+)(?:[eE][-+]?\\d+)?';
 const TOKEN = new RegExp(`[MmLlHhVvCcSsQqTtAaZz]|${NUM}`, 'g');
@@ -627,4 +627,55 @@ export function artworkFromSvg(svgText) {
     contours: flipY(contours),
     fillRule: evenOdd ? 'EvenOdd' : 'NonZero',
   };
+}
+
+// Moves every edge of a closed loop inward by `distance`. Null when the loop is too small
+// for that rim: the offset edges no longer close around a positive area.
+export function insetLoop(points, distance) {
+  const count = points.length;
+  if (count < 3) return null;
+  let area = 0;
+  for (let i = 0; i < count; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % count];
+    area += a[0] * b[1] - b[0] * a[1];
+  }
+  if (Math.abs(area) < 1e-10) return null;
+  if (!(distance > 0)) return points.map(([x, y]) => [x, y]);
+  const ring = area < 0 ? points.slice().reverse() : points.slice();
+  const lines = [];
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    const length = Math.hypot(dx, dy);
+    if (length < 1e-9) continue;
+    dx /= length;
+    dy /= length;
+    // CCW loop: the inside is to the left of each edge.
+    lines.push({ x: a[0] - dy * distance, y: a[1] + dx * distance, dx, dy });
+  }
+  if (lines.length < 3) return null;
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const prev = lines[(i + lines.length - 1) % lines.length];
+    const cur = lines[i];
+    const cross = prev.dx * cur.dy - prev.dy * cur.dx;
+    if (Math.abs(cross) < 1e-10) {
+      out.push([cur.x, cur.y]);
+      continue;
+    }
+    const t = ((cur.x - prev.x) * cur.dy - (cur.y - prev.y) * cur.dx) / cross;
+    out.push([prev.x + prev.dx * t, prev.y + prev.dy * t]);
+  }
+  let next = 0;
+  for (let i = 0; i < out.length; i++) {
+    const a = out[i];
+    const b = out[(i + 1) % out.length];
+    next += a[0] * b[1] - b[0] * a[1];
+  }
+  // A rim past the middle turns the loop inside out and the area grows again. That is not a face.
+  if (!(next > 0) || next >= Math.abs(area) - 1e-8) return null;
+  return out;
 }

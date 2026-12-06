@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { AppError } from './i18n.js?v=15';
+import { AppError } from './i18n.js?v=16';
 
 export const PROJECT_APP = 'dnd-dice-stamp';
 // Version 2 holds several objects; version 1 files with a single model still open.
@@ -96,13 +96,13 @@ export function decodeGeometry(encoded) {
 const round = (n) => Math.round(n * 1e5) / 1e5;
 
 export function stampToData(stamp) {
-  return {
+  const data = {
     id: stamp.id,
     kind: stamp.kind,
     source: stamp.source,
     label: stamp.label || '',
     fontId: stamp.fontId || '',
-    sourceContours: stamp.sourceContours.map((contour) => contour.map(([x, y]) => [round(x), round(y)])),
+    sourceContours: (stamp.sourceContours || []).map((contour) => contour.map(([x, y]) => [round(x), round(y)])),
     fillRule: stamp.fillRule,
     tiltX: stamp.tiltX || 0,
     tiltY: stamp.tiltY || 0,
@@ -116,6 +116,11 @@ export function stampToData(stamp) {
     point: stamp.point.toArray(),
     normal: stamp.normal.toArray(),
   };
+  if (stamp.kind === 'dish' && Array.isArray(stamp.face)) {
+    data.face = stamp.face.map(([x, y]) => [round(x), round(y)]);
+    data.rim = stamp.rim;
+  }
+  return data;
 }
 
 function finite(value, fallback) {
@@ -134,26 +139,36 @@ function vector(value) {
 export function stampFromData(data) {
   if (!data) throw new AppError('err.projectBroken');
   // A pad is a flat cut that makes a face: its outline is one of a few named shapes, kept in `source`.
+  // A dish sinks a flat face and keeps the rim: the face outline is stored, the inset is rebuilt.
   const pad = data.kind === 'pad';
-  if (!pad && !Array.isArray(data.sourceContours)) throw new AppError('err.projectBroken');
-  const sourceContours = pad
+  const dish = data.kind === 'dish';
+  if (!pad && !dish && !Array.isArray(data.sourceContours)) throw new AppError('err.projectBroken');
+  const sourceContours = pad || dish
     ? []
     : data.sourceContours
       .filter((contour) => Array.isArray(contour) && contour.length >= 3)
       .map((contour) => contour.map((p) => [finite(p && p[0], 0), finite(p && p[1], 0)]));
-  if (!pad && !sourceContours.length) throw new AppError('err.projectBroken');
+  if (!pad && !dish && !sourceContours.length) throw new AppError('err.projectBroken');
+  const face = dish && Array.isArray(data.face)
+    ? data.face
+      .filter((p) => Array.isArray(p) && p.length >= 2)
+      .map((p) => [finite(p[0], 0), finite(p[1], 0)])
+    : [];
+  if (dish && face.length < 3) throw new AppError('err.projectBroken');
   const tilt = (value) => Math.min(85, Math.max(-85, finite(value, 0)));
   const normal = vector(data.normal);
   if (normal.lengthSq() < 1e-12) throw new AppError('err.projectBroken');
   return {
     id: Math.max(1, Math.floor(finite(data.id, 1))),
-    kind: pad ? 'pad' : data.kind === 'svg' ? 'svg' : 'text',
+    kind: dish ? 'dish' : pad ? 'pad' : data.kind === 'svg' ? 'svg' : 'text',
     source: String(data.source ?? ''),
     label: String(data.label ?? ''),
     fontId: String(data.fontId ?? ''),
     sourceContours,
-    fillRule: data.fillRule === 'EvenOdd' && !pad ? 'EvenOdd' : 'NonZero',
-    mode: data.mode === 'raise' && !pad ? 'raise' : 'cut',
+    face,
+    rim: dish ? Math.max(0.05, finite(data.rim, finite(data.height, 1.2))) : 0,
+    fillRule: data.fillRule === 'EvenOdd' && !pad && !dish ? 'EvenOdd' : 'NonZero',
+    mode: data.mode === 'raise' && !pad && !dish ? 'raise' : 'cut',
     height: Math.max(0.05, finite(data.height, 6)),
     depth: Math.max(0.02, finite(data.depth, 0.6)),
     rotation: finite(data.rotation, 0),
@@ -161,7 +176,7 @@ export function stampFromData(data) {
     offsetV: finite(data.offsetV, 0),
     // Stamps saved before signs could follow the relief get it too: on a flat face nothing
     // changes, and on a rough one the sign stops sinking into the bumps.
-    wrap: data.wrap !== false && !pad,
+    wrap: data.wrap !== false && !pad && !dish,
     tiltX: pad ? tilt(data.tiltX) : 0,
     tiltY: pad ? tilt(data.tiltY) : 0,
     point: vector(data.point),

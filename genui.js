@@ -2,7 +2,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { t } from './i18n.js?v=15';
+import { t } from './i18n.js?v=16';
 import {
   SHAPES,
   GROUPS,
@@ -14,7 +14,8 @@ import {
   planDie,
   buildDie,
   fitHeight,
-} from './dicegen.js?v=15';
+  tensLabel,
+} from './dicegen.js?v=16';
 
 const SETTINGS_KEY = 'dice.gen';
 const MAX_BATCH = 12;
@@ -56,6 +57,7 @@ export function createGenerator({ engine, onAdd, onApply }) {
     options: $('gen-options'),
     double: $('gen-double'),
     number: $('gen-number'),
+    zero: $('gen-zero'),
     info: $('gen-info'),
     note: $('gen-note'),
     add: $('gen-add'),
@@ -107,6 +109,7 @@ export function createGenerator({ engine, onAdd, onApply }) {
       caps: ui.caps.value,
       double: ui.double.checked,
       number: ui.number.checked,
+      zero: ui.zero.checked,
       options: JSON.parse(JSON.stringify(optionValues)),
     };
   }
@@ -122,6 +125,7 @@ export function createGenerator({ engine, onAdd, onApply }) {
     if (CAPS.includes(saved.caps)) ui.caps.value = saved.caps;
     if (typeof saved.double === 'boolean') ui.double.checked = saved.double;
     if (typeof saved.number === 'boolean') ui.number.checked = saved.number;
+    if (typeof saved.zero === 'boolean') ui.zero.checked = saved.zero;
     if (saved.options && typeof saved.options === 'object') {
       optionValues = {};
       for (const shape of SHAPES) {
@@ -316,7 +320,8 @@ export function createGenerator({ engine, onAdd, onApply }) {
 
     if (ui.number.checked) {
       for (const face of die.faces) {
-        const { texture, aspect } = labelTexture(face.label);
+        const label = ui.zero.checked ? tensLabel(face.label) : face.label;
+        const { texture, aspect } = labelTexture(label);
         const height = fitHeight(face, aspect) * 0.72;
         if (!(height > 0)) continue;
         const plate = new THREE.Mesh(
@@ -364,6 +369,7 @@ export function createGenerator({ engine, onAdd, onApply }) {
     else if (plan.repeat > 1) {
       lines.push(t(plan.forced ? 'gen.info.forced' : 'gen.info.repeat', { n: plan.outcomes, faces: plan.faces, repeat: plan.repeat }));
     } else lines.push(t('gen.info.faces', { faces: plan.faces }));
+    if (ui.zero.checked && ui.number.checked) lines.push(t('gen.info.zero'));
     if (plan.faces > 2) {
       if (shape.kind === 'roll') lines.push(t('gen.info.roll'));
       if (shape.kind === 'ends') lines.push(t('gen.info.ends'));
@@ -450,6 +456,7 @@ export function createGenerator({ engine, onAdd, onApply }) {
         caps: spec.caps,
         double: Boolean(spec.double),
         number: Boolean(edit.number),
+        zero: Boolean(edit.zero),
         options: { ...optionValues, [spec.shape]: spec.options },
       });
       editing = { name: edit.name };
@@ -484,11 +491,11 @@ export function createGenerator({ engine, onAdd, onApply }) {
     if (state !== 'ok' || !counts.length) return;
     saveSettings();
     const specs = counts.map(specFor);
-    const number = ui.number.checked;
+    const options = { number: ui.number.checked, zero: ui.zero.checked };
     const apply = Boolean(editing);
     close();
-    if (apply) onApply(specs[0], number);
-    else onAdd(specs, number);
+    if (apply) onApply(specs[0], options);
+    else onAdd(specs, options);
   }
 
   const groups = GROUPS.map((group) => {
@@ -528,7 +535,7 @@ export function createGenerator({ engine, onAdd, onApply }) {
     buildOptionRows();
     onEdit();
   });
-  for (const input of [ui.caps, ui.double, ui.number]) input.addEventListener('change', onEdit);
+  for (const input of [ui.caps, ui.double, ui.number, ui.zero]) input.addEventListener('change', onEdit);
   for (const input of [ui.counts, ui.stretch]) input.addEventListener('input', onEdit);
   ui.counts.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {

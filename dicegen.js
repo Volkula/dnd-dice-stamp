@@ -2284,6 +2284,11 @@ function numberFaces(faces, outcomes) {
   return values.map((value) => (marked && (value === 6 || value === 9) ? `${value}.` : String(value)));
 }
 
+// A percentile die: 1 becomes 10, 10 becomes 100. The dot that tells 6 from 9 is no longer needed.
+export function tensLabel(label) {
+  return `${String(label).replace(/\.$/, '')}0`;
+}
+
 // spec: { shape, outcomes, double, size, stretch, caps, options }. Lengths come out in the units of size.
 // copies: how many faces at the end of the list repeat the number of another face.
 export function buildDie(api, spec) {

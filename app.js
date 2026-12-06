@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { MeshBVH } from 'three-mesh-bvh';
-import { artworkFromSvg, fitContours } from './geom2d.js?v=15';
+import { artworkFromSvg, fitContours, insetLoop } from './geom2d.js?v=16';
 import {
   initManifold,
   localToolGeometry,
@@ -15,7 +15,7 @@ import {
   flipWinding,
   signedVolume,
   manifoldApi,
-} from './stamp.js?v=15';
+} from './stamp.js?v=16';
 import {
   LANGS,
   AppError,
@@ -28,8 +28,8 @@ import {
   onLangChange,
   applyI18n,
   locale,
-} from './i18n.js?v=15';
-import { cacheGet, cacheSet, cacheDel } from './store.js?v=15';
+} from './i18n.js?v=16';
+import { cacheGet, cacheSet, cacheDel } from './store.js?v=16';
 import {
   DEFAULT_FONT,
   EMOJI_CSS_FAMILY,
@@ -45,9 +45,9 @@ import {
   customFonts,
   needsEmoji,
   layoutText,
-} from './fonts.js?v=15';
-import { LIBRARIES, library, loadLibrary, searchItems } from './symbols.js?v=15';
-import { createRoller } from './roll.js?v=15';
+} from './fonts.js?v=16';
+import { LIBRARIES, library, loadLibrary, searchItems } from './symbols.js?v=16';
+import { createRoller } from './roll.js?v=16';
 import {
   MATERIALS,
   materialById,
@@ -60,9 +60,9 @@ import {
   partsOf,
   heatColor,
   heatGeometry,
-} from './balance.js?v=15';
-import { buildDie, fitHeight, shapeById, optionsFor, SHAPES } from './dicegen.js?v=15';
-import { createGenerator } from './genui.js?v=15';
+} from './balance.js?v=16';
+import { buildDie, fitHeight, shapeById, optionsFor, tensLabel, SHAPES } from './dicegen.js?v=16';
+import { createGenerator } from './genui.js?v=16';
 import {
   PROJECT_APP,
   PROJECT_VERSION,
@@ -75,7 +75,7 @@ import {
   decodeGeometry,
   stampToData,
   stampFromData,
-} from './project.js?v=15';
+} from './project.js?v=16';
 
 const THEMES = ['midnight', 'day', 'contrast', 'sepia'];
 const THEME_KEY = 'dice.theme';
@@ -166,17 +166,29 @@ const ui = {
   tabSvg: $('tab-svg'),
   tabSymbols: $('tab-symbols'),
   tabPad: $('tab-pad'),
+  tabDish: $('tab-dish'),
   paneText: $('pane-text'),
   paneSvg: $('pane-svg'),
   paneSymbols: $('pane-symbols'),
   panePad: $('pane-pad'),
+  paneDish: $('pane-dish'),
+  dishAll: $('btn-dish-all'),
   padShape: $('pad-shape'),
   padTiltX: $('pad-tilt-x'),
   padTiltY: $('pad-tilt-y'),
   modes: $('modes'),
   heightLabel: $('height-label'),
+  depthLabel: $('depth-label'),
+  rotationRow: $('rotation-row'),
+  offsets: $('offsets'),
+  allMode: $('all-mode'),
+  allHeight: $('all-height'),
+  allDepth: $('all-depth'),
+  allAngle: $('all-angle'),
   wrapRow: $('wrap-row'),
   wrapNote: $('wrap-note'),
+  guides: $('guides'),
+  guidesNote: $('guides-note'),
   text: $('text'),
   font: $('font'),
   fontRemove: $('btn-font-remove'),
@@ -321,14 +333,36 @@ const ring = new THREE.Mesh(
 ring.visible = false;
 scene.add(ring);
 
+// Axes through the centre of the flat face under the cursor, in the object's own space.
+const guideLines = new THREE.LineSegments(
+  new THREE.BufferGeometry(),
+  new THREE.LineBasicMaterial({
+    color: 0x8ec8ff,
+    transparent: true,
+    opacity: 0.95,
+    polygonOffset: true,
+    polygonOffsetFactor: -8,
+    polygonOffsetUnits: -8,
+  }),
+);
+guideLines.frustumCulled = false;
+guideLines.raycast = () => {};
+guideLines.visible = false;
+
 let engineReady = false;
 let fontReady = false;
-// What the next click stamps: 'text' reads the text field, 'svg' the SVG field, 'pad' cuts a flat face.
+// What the next click stamps: 'text' reads the text field, 'svg' the SVG field, 'pad' cuts a flat face,
+// 'dish' sinks a flat face and leaves a rim.
 let kind = 'text';
 // Which tab is open. The symbol picker is a tab that feeds one of the two sign fields.
 let pane = 'text';
-// The sign tabs and the pad tab share the size and depth sliders; each side remembers its own numbers.
-const sizes = { sign: { height: 6, depth: 0.6 }, pad: { height: 12, depth: 1 } };
+// The sign tabs, the pad and the recess share the size and depth sliders; each side remembers its own numbers.
+// For a recess, height is the rim width and depth is how far the middle of the face sinks.
+const sizes = {
+  sign: { height: 6, depth: 0.6 },
+  pad: { height: 12, depth: 1 },
+  dish: { height: 1.2, depth: 0.4 },
+};
 let svgLabel = '';
 let mode = 'cut';
 let formLock = false;
@@ -454,7 +488,7 @@ function ask({ title, text, ok, cancel, danger = false }) {
 function syncButtons() {
   const has = Boolean(active);
   const any = objects.length > 0;
-  const signs = has ? active.stamps.filter((stamp) => !isPad(stamp)).length : 0;
+  const signs = has ? active.stamps.filter(isSign).length : 0;
   ui.flip.disabled = !has || busy;
   ui.fit.disabled = !has || busy;
   ui.regen.hidden = !has || !active.gen;
@@ -466,6 +500,12 @@ function syncButtons() {
   ui.saveProject.disabled = !any || busy;
   ui.newProject.disabled = !any || busy;
   ui.applyAll.disabled = signs === 0 || busy;
+  const signTool = toolOf(kind) === 'sign';
+  for (const button of [ui.allMode, ui.allHeight, ui.allDepth, ui.allAngle]) {
+    button.hidden = !signTool;
+    button.disabled = signs === 0 || busy;
+  }
+  ui.dishAll.disabled = !has || !active.solid || busy;
   ui.apply.disabled = !has || !active.solid || !engineReady || active.stamps.length === 0 || busy;
   ui.undo.disabled = !has || active.history.length === 0 || busy;
   ui.reset.disabled = !has || busy;
@@ -473,7 +513,9 @@ function syncButtons() {
   ui.fontRemove.disabled = !hasFont(ui.font.value) || ui.font.value === DEFAULT_FONT;
   const selected = selectedStamp();
   ui.deselect.hidden = !selected;
-  ui.editNote.textContent = t(selected ? 'sign.noteEditing' : kind === 'pad' ? 'sign.notePad' : 'sign.noteNext');
+  ui.editNote.textContent = t(
+    selected ? 'sign.noteEditing' : kind === 'pad' ? 'sign.notePad' : kind === 'dish' ? 'sign.noteDish' : 'sign.noteNext',
+  );
   ui.symNow.textContent = t('sym.now', { what: signSummary() });
 }
 
@@ -940,6 +982,365 @@ async function loadArrayBuffer(buffer, name) {
   importGeometry(geometry, name.replace(/\.stl$/i, '') || 'dice');
 }
 
+// ---- Flat faces ----
+
+// Polygons of the model's flat faces, cached until the mesh positions change.
+const faceCache = new WeakMap();
+
+function quantKey(x, y, z, tol) {
+  return `${Math.round(x / tol)},${Math.round(y / tol)},${Math.round(z / tol)}`;
+}
+
+function readVertex(position, index, tri, corner) {
+  const i = index ? index.getX(tri * 3 + corner) : tri * 3 + corner;
+  return new THREE.Vector3().fromBufferAttribute(position, i);
+}
+
+// The flat faces of a mesh: each is a loop of coplanar triangles bounded by a real edge.
+// A patch of a smooth surface is not a face, so a click there does not sink one triangle.
+function collectFaces(geometry) {
+  const position = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  if (!position) return [];
+  const triCount = (index ? index.count : position.count) / 3;
+  if (triCount < 1 || triCount > 60000) return [];
+  if (!geometry.boundingBox) geometry.computeBoundingBox();
+  const scale = Math.max(geometry.boundingBox.getSize(new THREE.Vector3()).length(), 1e-6);
+  const tol = Math.max(scale * 1e-5, 1e-6);
+  const planeTol = Math.max(scale * 2e-4, 1e-5);
+
+  const tris = new Array(triCount);
+  for (let i = 0; i < triCount; i++) {
+    const a = readVertex(position, index, i, 0);
+    const b = readVertex(position, index, i, 1);
+    const c = readVertex(position, index, i, 2);
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const abz = b.z - a.z;
+    const acx = c.x - a.x;
+    const acy = c.y - a.y;
+    const acz = c.z - a.z;
+    let nx = aby * acz - abz * acy;
+    let ny = abz * acx - abx * acz;
+    let nz = abx * acy - aby * acx;
+    const length = Math.hypot(nx, ny, nz);
+    if (!(length > 1e-12)) {
+      tris[i] = null;
+      continue;
+    }
+    nx /= length;
+    ny /= length;
+    nz /= length;
+    tris[i] = {
+      a, b, c, nx, ny, nz,
+      area: length / 2,
+      keys: [quantKey(a.x, a.y, a.z, tol), quantKey(b.x, b.y, b.z, tol), quantKey(c.x, c.y, c.z, tol)],
+      offset: nx * a.x + ny * a.y + nz * a.z,
+    };
+  }
+
+  const edgeMap = new Map();
+  const link = (i, k0, k1) => {
+    if (k0 === k1) return;
+    const key = k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
+    let list = edgeMap.get(key);
+    if (!list) edgeMap.set(key, list = []);
+    list.push(i);
+  };
+  for (let i = 0; i < triCount; i++) {
+    const tri = tris[i];
+    if (!tri) continue;
+    link(i, tri.keys[0], tri.keys[1]);
+    link(i, tri.keys[1], tri.keys[2]);
+    link(i, tri.keys[2], tri.keys[0]);
+  }
+
+  const seen = new Uint8Array(triCount);
+  const faces = [];
+  for (let start = 0; start < triCount; start++) {
+    if (seen[start] || !tris[start]) continue;
+    const comp = [];
+    const stack = [start];
+    seen[start] = 1;
+    const seed = tris[start];
+    while (stack.length) {
+      const i = stack.pop();
+      comp.push(i);
+      const tri = tris[i];
+      for (let edge = 0; edge < 3; edge++) {
+        const k0 = tri.keys[edge];
+        const k1 = tri.keys[(edge + 1) % 3];
+        if (k0 === k1) continue;
+        const key = k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
+        const list = edgeMap.get(key);
+        if (!list) continue;
+        for (const j of list) {
+          if (seen[j] || !tris[j]) continue;
+          const other = tris[j];
+          if (seed.nx * other.nx + seed.ny * other.ny + seed.nz * other.nz < 0.998) continue;
+          const off = seed.nx * other.a.x + seed.ny * other.a.y + seed.nz * other.a.z;
+          if (Math.abs(off - seed.offset) > planeTol) continue;
+          seen[j] = 1;
+          stack.push(j);
+        }
+      }
+    }
+    const face = faceFromComponent(comp, tris, edgeMap, scale, planeTol);
+    if (face) faces.push(face);
+  }
+  return faces;
+}
+
+function chainFace(edges) {
+  const at = new Map();
+  const add = (key, edge) => {
+    let list = at.get(key);
+    if (!list) at.set(key, list = []);
+    list.push(edge);
+  };
+  edges.forEach((edge, i) => {
+    edge.i = i;
+    add(edge.k0, edge);
+    add(edge.k1, edge);
+  });
+  const used = new Set();
+  const loops = [];
+  for (const edge of edges) {
+    if (used.has(edge.i)) continue;
+    const loop = [edge.a.clone()];
+    used.add(edge.i);
+    let key = edge.k1;
+    let guard = 0;
+    while (guard++ < edges.length + 2) {
+      const options = (at.get(key) || []).filter((item) => !used.has(item.i));
+      if (!options.length) break;
+      const item = options[0];
+      used.add(item.i);
+      const forward = item.k0 === key;
+      loop.push((forward ? item.a : item.b).clone());
+      key = forward ? item.k1 : item.k0;
+      if (key === edge.k0) break;
+    }
+    if (loop.length >= 3) loops.push(loop);
+  }
+  return loops;
+}
+
+function loopArea(points, normal) {
+  let area = 0;
+  const origin = points[0];
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const cross = new THREE.Vector3();
+  for (let i = 1; i + 1 < points.length; i++) {
+    a.subVectors(points[i], origin);
+    b.subVectors(points[i + 1], origin);
+    area += Math.abs(cross.crossVectors(a, b).dot(normal)) / 2;
+  }
+  return area;
+}
+
+function simplifyLoop(points, normal, tol) {
+  const out = [];
+  const count = points.length;
+  const ab = new THREE.Vector3();
+  const bc = new THREE.Vector3();
+  const cross = new THREE.Vector3();
+  for (let i = 0; i < count; i++) {
+    ab.subVectors(points[i], points[(i + count - 1) % count]);
+    bc.subVectors(points[(i + 1) % count], points[i]);
+    if (cross.crossVectors(ab, bc).length() > tol) out.push(points[i]);
+  }
+  return out.length >= 3 ? out : points;
+}
+
+function polygonCenter(points, normal) {
+  const origin = points[0];
+  let total = 0;
+  const center = new THREE.Vector3();
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const cross = new THREE.Vector3();
+  for (let i = 1; i + 1 < points.length; i++) {
+    a.subVectors(points[i], origin);
+    b.subVectors(points[i + 1], origin);
+    const area = Math.abs(cross.crossVectors(a, b).dot(normal)) / 2;
+    total += area;
+    center.addScaledVector(origin, area / 3);
+    center.addScaledVector(points[i], area / 3);
+    center.addScaledVector(points[i + 1], area / 3);
+  }
+  if (total < 1e-12) return origin.clone();
+  return center.multiplyScalar(1 / total);
+}
+
+function faceFromComponent(comp, tris, edgeMap, scale, planeTol) {
+  const member = new Set(comp);
+  let nx = 0;
+  let ny = 0;
+  let nz = 0;
+  let area = 0;
+  for (const i of comp) {
+    const tri = tris[i];
+    area += tri.area;
+    nx += tri.nx * tri.area;
+    ny += tri.ny * tri.area;
+    nz += tri.nz * tri.area;
+  }
+  const length = Math.hypot(nx, ny, nz) || 1;
+  nx /= length;
+  ny /= length;
+  nz /= length;
+  const boundary = [];
+  let creases = 0;
+  let sides = 0;
+  const corners = ['a', 'b', 'c'];
+  for (const i of comp) {
+    const tri = tris[i];
+    for (let edge = 0; edge < 3; edge++) {
+      const k0 = tri.keys[edge];
+      const k1 = tri.keys[(edge + 1) % 3];
+      if (k0 === k1) continue;
+      const key = k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
+      const list = edgeMap.get(key) || [];
+      if (list.filter((j) => member.has(j)).length !== 1) continue;
+      sides += 1;
+      const outside = list.filter((j) => !member.has(j) && tris[j]);
+      if (!outside.length) creases += 1;
+      else if (outside.some((j) => nx * tris[j].nx + ny * tris[j].ny + nz * tris[j].nz < 0.992)) creases += 1;
+      boundary.push({ k0, k1, a: tri[corners[edge]], b: tri[corners[(edge + 1) % 3]] });
+    }
+  }
+  // No sharp edge around the patch: it is a piece of a curved surface.
+  if (!sides || creases === 0 || area < scale * scale * 1e-8) return null;
+  const loops = chainFace(boundary);
+  const normal = new THREE.Vector3(nx, ny, nz);
+  let best = null;
+  let bestArea = 0;
+  for (const loop of loops) {
+    const simplified = simplifyLoop(loop, normal, scale * 1e-4);
+    const loopSize = loopArea(simplified, normal);
+    if (loopSize > bestArea) {
+      best = simplified;
+      bestArea = loopSize;
+    }
+  }
+  if (!best) return null;
+  const center = polygonCenter(best, normal);
+  let span = 0;
+  for (const point of best) span = Math.max(span, point.distanceTo(center));
+  return { polygon: best, normal, center, offset: normal.dot(center), area: bestArea, tol: planeTol * 4, span };
+}
+
+function polygonsOf(geometry) {
+  const position = geometry.getAttribute('position');
+  if (!position) return [];
+  const cached = faceCache.get(geometry);
+  if (cached && cached.version === position.version && cached.count === position.count) return cached.faces;
+  const faces = collectFaces(geometry);
+  faceCache.set(geometry, { version: position.version, count: position.count, faces });
+  return faces;
+}
+
+function pointOnFace(point, face) {
+  if (face.normal.dot(point) - face.offset > face.tol) return false;
+  if (face.offset - face.normal.dot(point) > face.tol) return false;
+  const { x, y } = stampBasis(face.normal);
+  const px = point.dot(x);
+  const py = point.dot(y);
+  const poly = face.polygon;
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const ix = poly[i].dot(x);
+    const iy = poly[i].dot(y);
+    const jx = poly[j].dot(x);
+    const jy = poly[j].dot(y);
+    if ((iy > py) !== (jy > py) && px < ((jx - ix) * (py - iy)) / ((jy - iy) || 1e-12) + ix) inside = !inside;
+  }
+  return inside;
+}
+
+// The flat face under a point, or null on a curve and on a mesh too dense to walk.
+function faceUnder(geometry, point, normal) {
+  const wanted = normal.clone().normalize();
+  let best = null;
+  for (const face of polygonsOf(geometry)) {
+    if (face.normal.dot(wanted) < 0.99) continue;
+    if (!pointOnFace(point, face)) continue;
+    best = face;
+    break;
+  }
+  return best;
+}
+
+function hideGuides() {
+  guideLines.visible = false;
+}
+
+// Two axes through the face centre, plus the outline, lifted a hair off the surface.
+function showGuides(obj, point, normal) {
+  if (!ui.guides.checked) {
+    hideGuides();
+    return;
+  }
+  const face = faceUnder(obj.mesh.geometry, point, normal);
+  if (!face) {
+    hideGuides();
+    return;
+  }
+  if (guideLines.parent !== obj.group) obj.group.add(guideLines);
+  const { x, y, z } = stampBasis(face.normal);
+  const local = face.polygon.map((p) => {
+    const r = p.clone().sub(face.center);
+    return [r.dot(x), r.dot(y)];
+  });
+  const lift = Math.max(face.span * 0.004, 0.03);
+  const positions = [];
+  const put = (u, v) => {
+    const p = face.center.clone().addScaledVector(x, u).addScaledVector(y, v).addScaledVector(z, lift);
+    positions.push(p.x, p.y, p.z);
+  };
+  for (let i = 0; i < local.length; i++) {
+    const a = local[i];
+    const b = local[(i + 1) % local.length];
+    put(a[0], a[1]);
+    put(b[0], b[1]);
+  }
+  for (const axis of [[1, 0], [0, 1]]) {
+    const span = lineSpan(local, axis);
+    if (!span) continue;
+    put(axis[0] * span[0], axis[1] * span[0]);
+    put(axis[0] * span[1], axis[1] * span[1]);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  guideLines.geometry.dispose();
+  guideLines.geometry = geometry;
+  guideLines.visible = true;
+}
+
+// Where a line through the origin along `axis` meets the polygon, as two distances.
+function lineSpan(poly, axis) {
+  const ax = axis[0];
+  const ay = axis[1];
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const ex = b[0] - a[0];
+    const ey = b[1] - a[1];
+    const den = ax * ey - ay * ex;
+    if (Math.abs(den) < 1e-9) continue;
+    const t = (a[0] * ey - a[1] * ex) / den;
+    const s = Math.abs(ex) >= Math.abs(ey) ? (t * ax - a[0]) / ex : (t * ay - a[1]) / ey;
+    if (s < -1e-4 || s > 1 + 1e-4) continue;
+    if (t < min) min = t;
+    if (t > max) max = t;
+  }
+  return max > min ? [min, max] : null;
+}
+
 // ---- Stamps ----
 
 // The stamp's axes before its own rotation: z along the normal, y as upright as the face allows.
@@ -1048,6 +1449,9 @@ function settledNormal(obj, stamp, hit) {
 }
 
 const isPad = (stamp) => stamp.kind === 'pad';
+const isDish = (stamp) => stamp.kind === 'dish';
+const isSign = (stamp) => !isPad(stamp) && !isDish(stamp);
+const toolOf = (value) => (value === 'pad' || value === 'dish' ? value : 'sign');
 
 // The outline of a pad: a regular polygon around a circle of the given diameter, one side down.
 function padOutline(source, size) {
@@ -1086,15 +1490,38 @@ function padJob(obj, stamp) {
   };
 }
 
-function stampJobs(obj, stamps = obj.stamps) {
-  return stamps.map((stamp) => (isPad(stamp) ? padJob(obj, stamp) : {
+function dishJob(stamp) {
+  return {
     contours: stamp.contours,
-    fillRule: stamp.fillRule,
+    fillRule: 'NonZero',
     depth: stamp.depth,
-    mode: stamp.mode,
+    mode: 'cut',
     matrix: Array.from(placementMatrix(stamp).elements),
-    surface: stamp.wrap ? surfaceUnder(obj, stamp) : null,
-  }));
+    surface: null,
+    reach: 0,
+  };
+}
+
+function stampJobs(obj, stamps = obj.stamps) {
+  return stamps.map((stamp) => {
+    if (isPad(stamp)) return padJob(obj, stamp);
+    if (isDish(stamp)) return dishJob(stamp);
+    return {
+      contours: stamp.contours,
+      fillRule: stamp.fillRule,
+      depth: stamp.depth,
+      mode: stamp.mode,
+      matrix: Array.from(placementMatrix(stamp).elements),
+      surface: stamp.wrap ? surfaceUnder(obj, stamp) : null,
+    };
+  });
+}
+
+function cutPlane(stamp) {
+  const matrix = placementMatrix(stamp);
+  const normal = new THREE.Vector3().setFromMatrixColumn(matrix, 2);
+  const point = new THREE.Vector3().setFromMatrixPosition(matrix).addScaledVector(normal, -stamp.depth);
+  return { normal, point, slack: Math.max(2e-3, 0.05) };
 }
 
 // Sets a sign that stood over a pad down on the face the pad has cut. The object's mesh is
@@ -1129,19 +1556,22 @@ function setOnPad(obj, stamp, planes) {
 // What the signs cut or add is remembered as paintable; what a pad cuts is plain surface.
 function stampedGeometry(obj) {
   const pads = obj.stamps.filter(isPad);
-  const signs = obj.stamps.filter((stamp) => !isPad(stamp));
+  const dishes = obj.stamps.filter(isDish);
+  const signs = obj.stamps.filter(isSign);
   const before = obj.mesh.geometry;
-  if (!pads.length || !signs.length) {
+  if (!pads.length && !dishes.length) {
     return { geometry: applyStamps(before, stampJobs(obj), { ink: signs.length > 0 }), marks: signs.map(markOf) };
   }
-  const cut = applyStamps(before, stampJobs(obj, pads));
+  // Pads first: a recess is cut into the face a pad has just made, then signs drop onto that floor.
+  let cut = before;
+  if (pads.length) cut = applyStamps(cut, stampJobs(obj, pads));
+  if (dishes.length) {
+    const next = applyStamps(cut, stampJobs(obj, dishes));
+    if (cut !== before) cut.dispose();
+    cut = next;
+  }
   const slack = Math.max(2e-3, reachOf(obj) * 5e-5);
-  const planes = pads.map((pad) => {
-    const matrix = placementMatrix(pad);
-    const normal = new THREE.Vector3().setFromMatrixColumn(matrix, 2);
-    const point = new THREE.Vector3().setFromMatrixPosition(matrix).addScaledVector(normal, -pad.depth);
-    return { normal, point, slack };
-  });
+  const planes = [...pads, ...dishes].map((stamp) => ({ ...cutPlane(stamp), slack }));
   // The signs are moved only for this calculation: after an undo they stand where they were put.
   const kept = signs.map((stamp) => ({
     stamp,
@@ -1186,11 +1616,11 @@ function rebuildPreview(obj, stamp) {
   let geometry;
   let floor = null;
   try {
-    if (isPad(stamp)) {
-      // A pad shows the piece it takes off the model and the face it leaves.
-      const made = padPreview(obj.mesh.geometry, padJob(obj, stamp));
+    if (isPad(stamp) || isDish(stamp)) {
+      // A pad or a recess shows the piece it takes off the model and the face it leaves.
+      const made = padPreview(obj.mesh.geometry, isDish(stamp) ? dishJob(stamp) : padJob(obj, stamp));
       floor = made.floor;
-      // A pad that takes nothing off is drawn as a thin plate, so it can still be seen and moved.
+      // One that takes nothing off is drawn as a thin plate, so it can still be seen and moved.
       geometry = made.piece || localToolGeometry(stamp.contours, 'NonZero', stamp.depth, 'cut');
     } else {
       const surface = stamp.wrap ? surfaceUnder(obj, stamp) : null;
@@ -1219,7 +1649,19 @@ function rebuildPreview(obj, stamp) {
 
 // The stamp's outline at its size. A pad draws its own; a sign is fitted to its height.
 function shapeOf(stamp) {
+  if (isDish(stamp)) return dishShape(stamp);
   return isPad(stamp) ? footprint(padOutline(stamp.source, stamp.height)) : shapeFor(stamp.sourceContours, stamp.height);
+}
+
+// The sunk middle of a face, and a grab box that still covers the rim.
+function dishShape(stamp) {
+  const inset = insetLoop(stamp.face, stamp.rim);
+  if (!inset) throw new AppError('err.dishRim');
+  const shape = footprint([inset]);
+  const face = footprint([stamp.face]);
+  shape.halfWidth = Math.max(shape.halfWidth, face.halfWidth);
+  shape.halfHeight = Math.max(shape.halfHeight, face.halfHeight);
+  return shape;
 }
 
 function shapeFor(sourceContours, height) {
@@ -1247,7 +1689,7 @@ function scheduleRebuild(obj, stamp) {
 // A sign that follows the relief changes shape as it moves, and so does the piece a pad takes off.
 // During a drag they are rebuilt a few times a second rather than on every pointer event.
 function refitSoon(obj, stamp) {
-  if (!(stamp.wrap || isPad(stamp)) || obj.refits.has(stamp.id)) return;
+  if (!(stamp.wrap || isPad(stamp) || isDish(stamp)) || obj.refits.has(stamp.id)) return;
   obj.refits.set(
     stamp.id,
     setTimeout(() => {
@@ -1258,12 +1700,14 @@ function refitSoon(obj, stamp) {
 }
 
 function stampName(stamp) {
+  if (isDish(stamp)) return t('sign.tabDish');
   if (isPad(stamp)) return t((PAD_SHAPES[stamp.source] || PAD_SHAPES.plane).key);
   const raw = stamp.kind === 'text' ? stamp.source : stamp.label || 'SVG';
   return raw.replace(/\s+/g, ' ').trim().slice(0, 24) || '—';
 }
 
 function stampLabel(stamp) {
+  if (isDish(stamp)) return t('stamps.dish', { rim: stamp.rim, depth: stamp.depth });
   if (isPad(stamp)) {
     const what = stamp.source === 'plane' ? stampName(stamp) : `${stampName(stamp)} ${stamp.height}`;
     return t('stamps.pad', { what, depth: stamp.depth });
@@ -1320,6 +1764,7 @@ function deselect() {
 function showStampInForm(stamp) {
   formLock = true;
   const pad = isPad(stamp);
+  const dish = isDish(stamp);
   switchKind(stamp.kind);
   if (pad) {
     ui.padShape.value = stamp.source;
@@ -1328,11 +1773,11 @@ function showStampInForm(stamp) {
   } else if (stamp.kind === 'text') {
     ui.text.value = stamp.source;
     if (hasFont(stamp.fontId)) ui.font.value = stamp.fontId;
-  } else {
+  } else if (!dish) {
     ui.svg.value = stamp.source;
     svgLabel = stamp.label || '';
   }
-  if (pane !== 'symbols' || pad) showPane(stamp.kind);
+  if (pane !== 'symbols' || pad || dish) showPane(dish ? 'dish' : stamp.kind);
   if (!pad) {
     mode = stamp.mode;
     ui.modeCut.classList.toggle('is-on', mode === 'cut');
@@ -1415,8 +1860,63 @@ function padShapeNow() {
   return ui.padShape.value in PAD_SHAPES ? ui.padShape.value : 'plane';
 }
 
+function faceLocal(face) {
+  const { x, y } = stampBasis(face.normal);
+  return face.polygon.map((p) => {
+    const r = p.clone().sub(face.center);
+    return [r.dot(x), r.dot(y)];
+  });
+}
+
+function dishOn(obj, face) {
+  return obj.stamps.find((stamp) => (
+    isDish(stamp)
+    && stamp.normal.dot(face.normal) > 0.999
+    && stamp.point.distanceTo(face.center) < Math.max(face.span * 0.25, 0.2)
+  ));
+}
+
+// Builds a recess for one face. Throws when the rim does not fit inside it.
+function makeDish(obj, face, rim, depth) {
+  const stamp = {
+    id: obj.stampSeq++,
+    kind: 'dish',
+    source: 'face',
+    label: '',
+    fontId: '',
+    sourceContours: [],
+    face: faceLocal(face),
+    rim,
+    fillRule: 'NonZero',
+    mode: 'cut',
+    height: rim,
+    depth,
+    rotation: 0,
+    offsetU: 0,
+    offsetV: 0,
+    wrap: false,
+    tiltX: 0,
+    tiltY: 0,
+    point: face.center.clone(),
+    normal: face.normal.clone(),
+  };
+  Object.assign(stamp, shapeOf(stamp));
+  return stamp;
+}
+
+function dishNumbers() {
+  return {
+    rim: Math.max(0.05, num(ui.height)),
+    depth: Math.max(0.02, num(ui.depth)),
+  };
+}
+
 async function placeStamp(hit) {
   const obj = hit.object;
+  if (kind === 'dish') {
+    placeDish(obj, hit);
+    return;
+  }
   const height = Math.max(0.05, num(ui.height));
   const pad = kind === 'pad';
   let artwork;
@@ -1457,6 +1957,8 @@ async function placeStamp(hit) {
   };
   // On a rough surface a pad, like a sign that follows the relief, takes the surface's average direction.
   if (stamp.wrap || pad) stamp.normal.copy(settledNormal(obj, stamp, hit));
+  // Guides pull the centre of the glyph group onto the centre of the flat face.
+  if (!pad && ui.guides.checked) snapSign(obj, stamp, hit);
   obj.stamps.push(stamp);
   obj.selectedId = stamp.id;
   rebuildPreview(obj, stamp);
@@ -1469,15 +1971,140 @@ async function placeStamp(hit) {
     renderList();
   }
   setStatus(missingMessage(artwork) || msg(pad ? 'status.padPlaced' : 'status.placed'));
+  if (!pad && ui.guides.checked) showGuides(obj, stamp.point, stamp.normal);
   touch();
+}
+
+function placeDish(obj, hit) {
+  const face = faceUnder(obj.mesh.geometry, hit.point, hit.normal);
+  if (!face) {
+    setStatus('status.dishFace');
+    return;
+  }
+  const { rim, depth } = dishNumbers();
+  const existing = dishOn(obj, face);
+  if (existing) {
+    existing.rim = rim;
+    existing.height = rim;
+    existing.depth = depth;
+    existing.face = faceLocal(face);
+    existing.point.copy(face.center);
+    existing.normal.copy(face.normal);
+    try {
+      Object.assign(existing, shapeOf(existing));
+    } catch (error) {
+      setStatus(errorMsg(error));
+      return;
+    }
+    obj.selectedId = existing.id;
+    rebuildPreview(obj, existing);
+    if (obj === active) showStampInForm(existing);
+    renderList();
+    setStatus('status.dishPlaced');
+    touch();
+    return;
+  }
+  let stamp;
+  try {
+    stamp = makeDish(obj, face, rim, depth);
+  } catch (error) {
+    setStatus(errorMsg(error));
+    return;
+  }
+  obj.stamps.push(stamp);
+  obj.selectedId = stamp.id;
+  rebuildPreview(obj, stamp);
+  if (obj === active) renderList();
+  setStatus('status.dishPlaced');
+  touch();
+}
+
+// Puts a recess on every large flat face that does not already have one.
+function dishAllFaces() {
+  const obj = active;
+  if (!obj || !obj.solid || busy) return;
+  const faces = polygonsOf(obj.mesh.geometry);
+  const largest = faces.reduce((most, face) => Math.max(most, face.area), 0);
+  const { rim, depth } = dishNumbers();
+  let made = 0;
+  let skipped = 0;
+  for (const face of faces) {
+    if (largest > 0 && face.area < largest * 0.2) continue;
+    if (dishOn(obj, face)) continue;
+    try {
+      const stamp = makeDish(obj, face, rim, depth);
+      obj.stamps.push(stamp);
+      rebuildPreview(obj, stamp);
+      made += 1;
+    } catch {
+      skipped += 1;
+    }
+  }
+  if (made) {
+    obj.selectedId = obj.stamps[obj.stamps.length - 1].id;
+    renderList();
+  }
+  if (!made && skipped) setStatus('status.dishRim');
+  else if (!made) setStatus('status.dishFace');
+  else if (skipped) setStatus('status.dishAllSkipped', { n: made, skipped });
+  else setStatus('status.dishAll', { n: made });
+  touch();
+}
+
+// Moves a sign so the centre of its glyph group sits on the centre of the face. False when
+// the hit is not on a flat face: the sign then stays where the cursor put it.
+function snapSign(obj, stamp, hit) {
+  const face = faceUnder(obj.mesh.geometry, hit.point, hit.normal);
+  if (!face) return false;
+  stamp.point.copy(face.center);
+  stamp.normal.copy(face.normal);
+  stamp.offsetU = 0;
+  stamp.offsetV = 0;
+  return true;
 }
 
 // Sits the stamp on the surface under the hit and tilts it to that face.
 function seatStamp(obj, stamp, hit) {
+  if (isDish(stamp)) {
+    const face = faceUnder(obj.mesh.geometry, hit.point, hit.normal);
+    if (!face) return;
+    const previous = {
+      face: stamp.face,
+      point: stamp.point.clone(),
+      normal: stamp.normal.clone(),
+      rotation: stamp.rotation,
+    };
+    stamp.face = faceLocal(face);
+    stamp.point.copy(face.center);
+    stamp.normal.copy(face.normal);
+    stamp.rotation = 0;
+    stamp.offsetU = 0;
+    stamp.offsetV = 0;
+    try {
+      Object.assign(stamp, shapeOf(stamp));
+    } catch (error) {
+      stamp.face = previous.face;
+      stamp.point.copy(previous.point);
+      stamp.normal.copy(previous.normal);
+      stamp.rotation = previous.rotation;
+      setStatus(errorMsg(error));
+      return;
+    }
+    refitSoon(obj, stamp);
+    positionPreview(obj, stamp);
+    return;
+  }
+  if (isSign(stamp) && ui.guides.checked && snapSign(obj, stamp, hit)) {
+    positionPreview(obj, stamp);
+    refitSoon(obj, stamp);
+    showGuides(obj, stamp.point, stamp.normal);
+    return;
+  }
   stamp.point.copy(hit.point);
   stamp.normal.copy(stamp.wrap || isPad(stamp) ? settledNormal(obj, stamp, hit) : hit.normal);
   positionPreview(obj, stamp);
   refitSoon(obj, stamp);
+  if (isSign(stamp) && ui.guides.checked) showGuides(obj, hit.point, hit.normal);
 }
 
 function moveSelected(hit) {
@@ -1507,7 +2134,7 @@ function scheduleSourceEdit() {
 async function applyToAllSigns() {
   const obj = active;
   if (!obj || busy) return;
-  const signs = obj.stamps.filter((stamp) => !isPad(stamp));
+  const signs = obj.stamps.filter(isSign);
   if (!signs.length) return;
   const depth = Math.max(0.02, num(ui.depth));
   const how = mode;
@@ -1614,6 +2241,44 @@ function useSvg(text, label) {
   signChosen(label);
 }
 
+// Copies one setting from the form onto every sign. Pads and recesses stay as they are.
+function applyOne(what) {
+  const obj = active;
+  if (!obj || busy || toolOf(kind) !== 'sign') return;
+  const signs = obj.stamps.filter(isSign);
+  if (!signs.length) return;
+  if (what === 'depth') {
+    const depth = Math.max(0.02, num(ui.depth));
+    for (const stamp of signs) stamp.depth = depth;
+  } else if (what === 'mode') {
+    for (const stamp of signs) stamp.mode = mode;
+  } else if (what === 'height') {
+    const height = Math.max(0.05, num(ui.height));
+    for (const stamp of signs) {
+      stamp.height = height;
+      try {
+        Object.assign(stamp, shapeOf(stamp));
+      } catch (error) {
+        setStatus(errorMsg(error));
+        return;
+      }
+    }
+  } else if (what === 'angle') {
+    const rotation = num(ui.rotation);
+    for (const stamp of signs) stamp.rotation = rotation;
+  }
+  for (const stamp of signs) {
+    if (what === 'angle') positionPreview(obj, stamp);
+    else rebuildPreview(obj, stamp);
+  }
+  renderList();
+  const label = what === 'mode'
+    ? t(mode === 'raise' ? 'how.raise' : 'how.cut')
+    : t(what === 'depth' ? 'how.depth' : what === 'height' ? 'how.height' : 'how.rotation');
+  setStatus('status.toAll', { what: label, n: signs.length });
+  touch();
+}
+
 function onGeomInput() {
   if (formLock) return;
   touch();
@@ -1621,6 +2286,24 @@ function onGeomInput() {
   if (!stamp) return;
   const nextHeight = Math.max(0.05, num(ui.height));
   const nextDepth = Math.max(0.02, num(ui.depth));
+  if (isDish(stamp)) {
+    const previousRim = stamp.rim;
+    stamp.rim = Math.max(0.05, nextHeight);
+    stamp.height = stamp.rim;
+    stamp.depth = nextDepth;
+    try {
+      Object.assign(stamp, shapeOf(stamp));
+    } catch (error) {
+      stamp.rim = previousRim;
+      stamp.height = previousRim;
+      setPair(ui.height, ui.heightNum, previousRim);
+      setStatus(errorMsg(error));
+      return;
+    }
+    scheduleRebuild(active, stamp);
+    renderList();
+    return;
+  }
   const pad = isPad(stamp);
   const wrap = !pad && ui.wrap.checked;
   // A sign that follows the relief is rebuilt on any change: a turn or a shift puts it over other bumps.
@@ -1685,7 +2368,7 @@ function stampUnder(obj, point) {
   let best = null;
   let bestDistance = Infinity;
   for (const stamp of obj.stamps) {
-    const flat = isPad(stamp);
+    const flat = isPad(stamp) || isDish(stamp);
     // A pad is grabbed only while it is the selected stamp: otherwise a click on it is a click
     // on the model, and puts a sign on the future face.
     if (flat && stamp.id !== obj.selectedId) continue;
@@ -1773,7 +2456,7 @@ function undo() {
   obj.stamps = previous.stamps.concat(placedSince);
   for (const stamp of previous.stamps) rebuildPreview(obj, stamp);
   // The relief under the later stamps has changed too.
-  for (const stamp of placedSince) if (stamp.wrap || isPad(stamp)) rebuildPreview(obj, stamp);
+  for (const stamp of placedSince) if (stamp.wrap || isPad(stamp) || isDish(stamp)) rebuildPreview(obj, stamp);
   layout();
   renderList();
   renderInfo();
@@ -1817,20 +2500,21 @@ function polygonSize(face) {
 }
 
 // Puts the die's numbers on its faces as ordinary stamps, sized to fit and still editable.
-function numberStamps(obj, die) {
+function numberStamps(obj, die, zero) {
   const fontId = hasFont(ui.font.value) ? ui.font.value : DEFAULT_FONT;
   const depthWanted = Math.max(0.02, num(ui.depth));
   const drafts = [];
   for (const face of die.faces) {
+    const label = zero ? tensLabel(face.label) : face.label;
     let art;
     let unit;
     try {
-      art = layoutText(fontId, face.label, 10);
+      art = layoutText(fontId, label, 10);
       unit = shapeFor(art.contours, 1);
     } catch {
       continue;
     }
-    drafts.push({ face, art, fit: fitHeight(face, unit.halfWidth / unit.halfHeight), area: polygonSize(face) });
+    drafts.push({ face, art, label, fit: fitHeight(face, unit.halfWidth / unit.halfHeight), area: polygonSize(face) });
   }
   for (const draft of drafts) {
     // Faces of one size share the smallest fit among them, so "1" does not come out taller than "20".
@@ -1839,12 +2523,12 @@ function numberStamps(obj, die) {
       if (Math.abs(other.area - draft.area) <= draft.area * 0.05) fit = Math.min(fit, other.fit);
     }
     const height = Math.max(0.2, Math.round(fit * 0.62 * 100) / 100);
-    const { face, art } = draft;
+    const { face, art, label } = draft;
     const normal = new THREE.Vector3().fromArray(face.normal);
     obj.stamps.push({
       id: obj.stampSeq++,
       kind: 'text',
-      source: face.label,
+      source: label,
       label: '',
       fontId,
       sourceContours: art.contours,
@@ -1893,17 +2577,20 @@ function readGen(saved) {
       options: optionsFor(spec.shape, spec.options),
     },
     number: Boolean(saved.number),
+    zero: Boolean(saved.zero),
   };
 }
 
 function openRegen() {
   const obj = active;
   if (!obj || !obj.gen || busy) return;
-  generator.open({ spec: obj.gen.spec, number: obj.gen.number, name: obj.name });
+  generator.open({ spec: obj.gen.spec, number: obj.gen.number, zero: obj.gen.zero, name: obj.name });
 }
 
 // Called by the generator dialog when it was opened on a die of the scene: builds the die anew in its place.
-async function applyGenerated(spec, number) {
+async function applyGenerated(spec, options) {
+  const number = Boolean(options && options.number);
+  const zero = Boolean(options && options.zero);
   const obj = active;
   if (!obj || !obj.gen || busy) return;
   try {
@@ -1938,13 +2625,13 @@ async function applyGenerated(spec, number) {
     obj.sourceSolid = made.solid;
     obj.edited = false;
     setGeometry(obj, made.geometry, made.solid);
-    obj.gen = readGen({ spec, number });
+    obj.gen = readGen({ spec, number, zero });
     // A name the generator gave follows the new shape; a name typed by hand stays.
     if (named) {
       obj.name = '';
       obj.name = uniqueName(dieName(spec, die.plan.outcomes));
     }
-    if (number && fontReady && obj.solid) numberStamps(obj, die);
+    if (number && fontReady && obj.solid) numberStamps(obj, die, zero);
   } finally {
     setBusy(false);
   }
@@ -1958,7 +2645,9 @@ async function applyGenerated(spec, number) {
 }
 
 // Called by the generator dialog with one spec per die.
-async function addGenerated(specs, number) {
+async function addGenerated(specs, options) {
+  const number = Boolean(options && options.number);
+  const zero = Boolean(options && options.zero);
   try {
     await enginePromise;
   } catch {
@@ -1979,8 +2668,8 @@ async function addGenerated(specs, number) {
         continue;
       }
       const { obj } = addObject(dieGeometry(die), dieName(spec, die.plan.outcomes));
-      obj.gen = readGen({ spec, number });
-      if (number && fontReady && obj.solid) numberStamps(obj, die);
+      obj.gen = readGen({ spec, number, zero });
+      if (number && fontReady && obj.solid) numberStamps(obj, die, zero);
       made.push(obj);
     }
   } finally {
@@ -2174,6 +2863,7 @@ function showPane(next) {
     [ui.tabSvg, ui.paneSvg, 'svg'],
     [ui.tabSymbols, ui.paneSymbols, 'symbols'],
     [ui.tabPad, ui.panePad, 'pad'],
+    [ui.tabDish, ui.paneDish, 'dish'],
   ];
   for (const [tab, box, name] of tabs) {
     tab.classList.toggle('is-on', name === next);
@@ -2185,8 +2875,8 @@ function showPane(next) {
 function setPane(next) {
   showPane(next);
   if (next === 'symbols') {
-    // The symbols feed a sign field, never a pad.
-    if (kind === 'pad') switchKind('text');
+    // The symbols feed a sign field, never a pad or a recess.
+    if (toolOf(kind) !== 'sign') switchKind('text');
     if (symbols.phase === 'idle') loadSymbols();
   } else {
     switchKind(next);
@@ -2199,21 +2889,20 @@ function setPane(next) {
 // shared size and depth sliders, and lets go of a selected stamp of the other sort: a pad
 // cannot turn into a sign.
 function switchKind(next) {
-  const was = kind === 'pad';
-  const now = next === 'pad';
-  kind = next;
+  const was = toolOf(kind);
+  const now = toolOf(next);
+  kind = next === 'svg' ? 'svg' : next === 'pad' ? 'pad' : next === 'dish' ? 'dish' : 'text';
   if (was !== now) {
     const locked = formLock;
-    const from = was ? sizes.pad : sizes.sign;
-    from.height = num(ui.height);
-    from.depth = num(ui.depth);
-    const to = now ? sizes.pad : sizes.sign;
+    sizes[was].height = num(ui.height);
+    sizes[was].depth = num(ui.depth);
+    const to = sizes[now];
     formLock = true;
     setPair(ui.height, ui.heightNum, to.height);
     setPair(ui.depth, ui.depthNum, to.depth);
     formLock = locked;
     const selected = selectedStamp();
-    if (selected && isPad(selected) !== now) {
+    if (selected && toolOf(selected.kind) !== now) {
       active.selectedId = null;
       renderList();
     }
@@ -2221,16 +2910,23 @@ function switchKind(next) {
   syncPadForm();
 }
 
-// A pad is always a flat cut: the cut-or-raise choice and the relief do not apply to it,
-// and the whole plane has no size.
+// A pad is always a flat cut, and a recess always sinks a face: neither is raised or wrapped.
+// The whole plane has no size. A recess uses the sliders for the rim and the depth of the hollow.
 function syncPadForm() {
   const pad = kind === 'pad';
-  ui.modes.hidden = pad;
-  ui.wrapRow.hidden = pad;
-  ui.wrapNote.hidden = pad;
-  const label = pad ? 'how.padSize' : 'how.height';
+  const dish = kind === 'dish';
+  const sign = !pad && !dish;
+  ui.modes.hidden = !sign;
+  ui.wrapRow.hidden = !sign;
+  ui.wrapNote.hidden = !sign;
+  ui.rotationRow.hidden = dish;
+  ui.offsets.hidden = dish;
+  const label = pad ? 'how.padSize' : dish ? 'how.rim' : 'how.height';
   ui.heightLabel.dataset.i18n = label;
   ui.heightLabel.textContent = t(label);
+  const depthKey = dish ? 'how.dishDepth' : 'how.depth';
+  ui.depthLabel.dataset.i18n = depthKey;
+  ui.depthLabel.textContent = t(depthKey);
   const whole = pad && padShapeNow() === 'plane';
   ui.height.disabled = whole;
   ui.heightNum.disabled = whole;
@@ -2756,10 +3452,13 @@ function formData() {
     svgLabel,
     fontId: ui.font.value,
     mode,
-    height: kind === 'pad' ? sizes.sign.height : num(ui.height),
-    depth: kind === 'pad' ? sizes.sign.depth : num(ui.depth),
+    height: toolOf(kind) === 'sign' ? num(ui.height) : sizes.sign.height,
+    depth: toolOf(kind) === 'sign' ? num(ui.depth) : sizes.sign.depth,
     padSize: kind === 'pad' ? num(ui.height) : sizes.pad.height,
     padDepth: kind === 'pad' ? num(ui.depth) : sizes.pad.depth,
+    dishRim: kind === 'dish' ? num(ui.height) : sizes.dish.height,
+    dishDepth: kind === 'dish' ? num(ui.depth) : sizes.dish.depth,
+    guides: ui.guides.checked,
     padShape: padShapeNow(),
     padTiltX: tiltOf(ui.padTiltX),
     padTiltY: tiltOf(ui.padTiltY),
@@ -2865,13 +3564,17 @@ function applyForm(form) {
   kind = form.kind === 'svg' ? 'svg' : 'text';
   if (Number.isFinite(form.padSize) && form.padSize > 0) sizes.pad.height = form.padSize;
   if (Number.isFinite(form.padDepth) && form.padDepth > 0) sizes.pad.depth = form.padDepth;
+  if (Number.isFinite(form.dishRim) && form.dishRim > 0) sizes.dish.height = form.dishRim;
+  if (Number.isFinite(form.dishDepth) && form.dishDepth > 0) sizes.dish.depth = form.dishDepth;
+  if (typeof form.guides === 'boolean') ui.guides.checked = form.guides;
   if (form.padShape in PAD_SHAPES) ui.padShape.value = form.padShape;
   ui.padTiltX.value = String(Number.isFinite(form.padTiltX) ? form.padTiltX : 0);
   ui.padTiltY.value = String(Number.isFinite(form.padTiltY) ? form.padTiltY : 0);
   formLock = false;
   if (form.kind === 'pad') switchKind('pad');
+  else if (form.kind === 'dish') switchKind('dish');
   else syncPadForm();
-  const nextPane = kind === 'pad' ? 'pad' : ['text', 'svg', 'symbols'].includes(form.pane) ? form.pane : kind;
+  const nextPane = kind === 'pad' ? 'pad' : kind === 'dish' ? 'dish' : ['text', 'svg', 'symbols'].includes(form.pane) ? form.pane : kind;
   showPane(nextPane);
   symbols.phase = 'idle';
   symbols.items = [];
@@ -3399,6 +4102,16 @@ ui.tabText.addEventListener('click', () => setPane('text'));
 ui.tabSvg.addEventListener('click', () => setPane('svg'));
 ui.tabSymbols.addEventListener('click', () => setPane('symbols'));
 ui.tabPad.addEventListener('click', () => setPane('pad'));
+ui.tabDish.addEventListener('click', () => setPane('dish'));
+ui.dishAll.addEventListener('click', dishAllFaces);
+ui.allDepth.addEventListener('click', () => applyOne('depth'));
+ui.allMode.addEventListener('click', () => applyOne('mode'));
+ui.allHeight.addEventListener('click', () => applyOne('height'));
+ui.allAngle.addEventListener('click', () => applyOne('angle'));
+ui.guides.addEventListener('change', () => {
+  if (!ui.guides.checked) hideGuides();
+  touch();
+});
 ui.padShape.addEventListener('change', () => {
   syncPadForm();
   onGeomInput();
@@ -3479,8 +4192,10 @@ function flushMove() {
     return;
   }
   if (press) return;
-  const hit = active.stamps.length ? hitAt(x, y) : null;
-  canvas.style.cursor = hit && hit.object === active && stampUnder(active, hit.point) ? 'grab' : '';
+  const hit = hitAt(x, y);
+  canvas.style.cursor = hit && hit.object === active && active.stamps.length && stampUnder(active, hit.point) ? 'grab' : '';
+  if (ui.guides.checked && hit && hit.object === active) showGuides(active, hit.point, hit.normal);
+  else hideGuides();
 }
 
 function endStampPress(done, event) {

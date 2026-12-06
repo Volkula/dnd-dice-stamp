@@ -1,5 +1,5 @@
-import { AppError } from './i18n.js?v=15';
-import { ensureEmoji, emojiHasGlyph } from './fonts.js?v=15';
+import { AppError } from './i18n.js?v=16';
+import { ensureEmoji, emojiHasGlyph } from './fonts.js?v=16';
 
 const CDN = 'https://cdn.jsdelivr.net/npm';
 
