@@ -151,6 +151,8 @@ a { color: var(--accent); }
 
 .brand { display: flex; gap: 12px; align-items: center; min-width: 0; }
 .brand h1 { margin: 0; font: 22px/1.1 Georgia, "Iowan Old Style", serif; letter-spacing: 0.01em; }
+.ver { margin-left: 6px; color: var(--muted); font-size: 14px; letter-spacing: 0.04em; vertical-align: 2px; }
+.top-tools > .ghost { margin-top: 0; }
 .brand p { margin: 2px 0 0; color: var(--muted); }
 
 .mark {
@@ -464,6 +466,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   line-height: 1.45;
   white-space: pre-wrap;
 }
+.about-built { margin-top: 4px; color: var(--muted); }
 .ask-actions {
   display: flex;
   flex-wrap: wrap;

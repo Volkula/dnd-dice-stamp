@@ -28,7 +28,8 @@ import {
   onLangChange,
   applyI18n,
   locale,
-} from './i18n.js?v=16';
+} from './i18n.js?v=17';
+import { VERSION, BUILD_DATE } from './version.js?v=17';
 import { cacheGet, cacheSet, cacheDel } from './store.js?v=16';
 import {
   DEFAULT_FONT,
@@ -144,6 +145,12 @@ const ui = {
   stage: $('stage'),
   lang: $('lang'),
   theme: $('theme'),
+  appVersion: $('app-version'),
+  about: $('about'),
+  aboutOpen: $('btn-about'),
+  aboutVersion: $('about-version'),
+  aboutBuilt: $('about-built'),
+  aboutClose: $('about-close'),
   roll: $('btn-roll'),
   gen: $('btn-gen'),
   objects: $('objects'),
@@ -4301,6 +4308,7 @@ window.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') generator.close();
     return;
   }
+  if (ui.about.open) return;
   if (event.key === 'Escape') {
     deselect();
     return;
@@ -4355,13 +4363,39 @@ for (const lib of LIBRARIES) {
   ui.symLib.append(option);
 }
 
+function buildDate() {
+  const [year, month, day] = BUILD_DATE.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(date);
+}
+
+function showVersion() {
+  document.title = `${t('app.title')} ${VERSION}`;
+  ui.appVersion.textContent = VERSION;
+  ui.aboutVersion.textContent = t('about.version', { version: VERSION });
+  ui.aboutBuilt.textContent = t('about.built', { date: buildDate() });
+}
+
+function openAbout() {
+  if (ui.about.open) return;
+  showVersion();
+  ui.about.showModal();
+}
+
 setupFolding();
 applyI18n();
+showVersion();
+ui.aboutOpen.addEventListener('click', openAbout);
+ui.aboutClose.addEventListener('click', () => ui.about.close());
+ui.about.addEventListener('click', (event) => {
+  if (event.target === ui.about) ui.about.close();
+});
 applyTheme(document.documentElement.dataset.theme);
 redrawTexts();
 renderSymbols();
 
 onLangChange(() => {
+  showVersion();
   redrawTexts();
   // Emoji names are per language; icon names stay English.
   if (library(ui.symLib.value).type === 'emoji' && symbols.phase !== 'idle') loadSymbols();

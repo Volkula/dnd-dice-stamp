@@ -12,7 +12,7 @@
       document.documentElement.dataset.theme = themes.indexOf(saved) >= 0 ? saved : 'midnight';
     })();
   </script>
-  <link rel="stylesheet" href="./styles.css?v=16">
+  <link rel="stylesheet" href="./styles.css?v=17">
   <script type="importmap">
   {
     "imports": {
@@ -31,7 +31,7 @@
       <div class="brand">
         <span class="mark" aria-hidden="true"></span>
         <div>
-          <h1 data-i18n="app.title">Штамп для дайсов</h1>
+          <h1><span data-i18n="app.title">Штамп для дайсов</span> <span id="app-version" class="ver">1.0.0</span></h1>
           <p data-i18n="app.tagline">STL, точка на грани, текст, символ или SVG — вдавить или поднять.</p>
         </div>
       </div>
@@ -42,6 +42,7 @@
           <span data-i18n="ui.lang">Язык</span>
           <select id="lang"></select>
         </label>
+        <button id="btn-about" type="button" class="ghost" data-i18n="about.open">О программе</button>
         <label class="pick-setting">
           <span data-i18n="ui.theme">Тема</span>
           <select id="theme">
@@ -316,6 +317,17 @@
     </div>
   </div>
 
+  <dialog id="about" class="ask" aria-labelledby="about-title">
+    <div class="ask-box">
+      <h2 id="about-title" data-i18n="about.title">О программе</h2>
+      <p id="about-version" class="ask-text"></p>
+      <p id="about-built" class="ask-text about-built"></p>
+      <div class="ask-actions">
+        <button id="about-close" type="button" class="primary" data-i18n="about.close">Закрыть</button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog id="ask" class="ask" aria-labelledby="ask-title">
     <form method="dialog" class="ask-box">
       <h2 id="ask-title"></h2>
@@ -415,7 +427,7 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=16"></script>
+  <script type="module" src="./app.js?v=17"></script>
   <script>
     setTimeout(function () {
       if (window.__diceApp) return;
