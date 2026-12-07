@@ -29,7 +29,7 @@ import {
   applyI18n,
   locale,
 } from './i18n.js?v=18';
-import { VERSION, BUILD_DATE } from './version.js?v=17';
+import { VERSION, BUILD_DATE } from './version.js?v=21';
 import { cacheGet, cacheSet, cacheDel } from './store.js?v=16';
 import {
   DEFAULT_FONT,
