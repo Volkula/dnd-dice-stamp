@@ -28,7 +28,7 @@ import {
   onLangChange,
   applyI18n,
   locale,
-} from './i18n.js?v=17';
+} from './i18n.js?v=18';
 import { VERSION, BUILD_DATE } from './version.js?v=17';
 import { cacheGet, cacheSet, cacheDel } from './store.js?v=16';
 import {
@@ -62,8 +62,8 @@ import {
   heatColor,
   heatGeometry,
 } from './balance.js?v=16';
-import { buildDie, fitHeight, shapeById, optionsFor, tensLabel, SHAPES } from './dicegen.js?v=16';
-import { createGenerator } from './genui.js?v=16';
+import { buildDie, fitHeight, shapeById, optionsFor, tensLabel, SHAPES } from './dicegen.js?v=20';
+import { createGenerator } from './genui.js?v=20';
 import {
   PROJECT_APP,
   PROJECT_VERSION,
@@ -2506,6 +2506,27 @@ function polygonSize(face) {
   return area;
 }
 
+// The generator's face, stored as arrays, as the recess tool expects it.
+function faceVectors(face) {
+  const normal = new THREE.Vector3().fromArray(face.normal);
+  const polygon = face.polygon.map((point) => new THREE.Vector3().fromArray(point));
+  const center = new THREE.Vector3().fromArray(face.center);
+  let span = 0;
+  for (const point of polygon) span = Math.max(span, point.distanceTo(center));
+  return { polygon, center, normal, span };
+}
+
+// A recess on every numbered face. A face narrower than the rim is left flat.
+function addDishes(obj, die, rim, depth) {
+  for (const face of die.faces) {
+    try {
+      obj.stamps.push(makeDish(obj, faceVectors(face), rim, depth));
+    } catch {
+      // The rim does not fit this face.
+    }
+  }
+}
+
 // Puts the die's numbers on its faces as ordinary stamps, sized to fit and still editable.
 function numberStamps(obj, die, zero) {
   const fontId = hasFont(ui.font.value) ? ui.font.value : DEFAULT_FONT;
@@ -2582,22 +2603,50 @@ function readGen(saved) {
       stretch: Number(spec.stretch) || 1,
       caps: String(spec.caps || ''),
       options: optionsFor(spec.shape, spec.options),
+      round: roundOf(spec.round, size),
     },
     number: Boolean(saved.number),
     zero: Boolean(saved.zero),
+    dish: dishOf(saved.dish),
   };
+}
+
+function roundOf(value, size) {
+  const radius = Number(value) || 0;
+  if (!(radius > 0.05)) return 0;
+  return Math.min(radius, size * 0.2);
+}
+
+function signCount(obj) {
+  return obj.stamps.filter((stamp) => stamp.kind !== 'dish' && stamp.kind !== 'pad').length;
+}
+
+function dishOf(dish) {
+  if (!dish || typeof dish !== 'object') return null;
+  const rim = Number(dish.rim);
+  const depth = Number(dish.depth);
+  if (!(rim > 0) || !(depth > 0)) return null;
+  return { rim: Math.min(20, rim), depth: Math.min(10, depth) };
 }
 
 function openRegen() {
   const obj = active;
   if (!obj || !obj.gen || busy) return;
-  generator.open({ spec: obj.gen.spec, number: obj.gen.number, zero: obj.gen.zero, name: obj.name });
+  generator.open({
+    spec: obj.gen.spec,
+    number: obj.gen.number,
+    zero: obj.gen.zero,
+    dish: obj.gen.dish,
+    name: obj.name,
+  });
 }
 
 // Called by the generator dialog when it was opened on a die of the scene: builds the die anew in its place.
 async function applyGenerated(spec, options) {
   const number = Boolean(options && options.number);
   const zero = Boolean(options && options.zero);
+  const dish = dishOf(options && options.dish);
+  const round = roundOf(options && options.round, Number(spec.size) || 20);
   const obj = active;
   if (!obj || !obj.gen || busy) return;
   try {
@@ -2617,7 +2666,7 @@ async function applyGenerated(spec, options) {
   try {
     let die;
     try {
-      die = buildDie(manifoldApi(), spec);
+      die = buildDie(manifoldApi(), { ...spec, round });
     } catch {
       setStatus('err.generate');
       return;
@@ -2632,13 +2681,15 @@ async function applyGenerated(spec, options) {
     obj.sourceSolid = made.solid;
     obj.edited = false;
     setGeometry(obj, made.geometry, made.solid);
-    obj.gen = readGen({ spec, number, zero });
+    obj.gen = readGen({ spec: { ...spec, round }, number, zero, dish });
     // A name the generator gave follows the new shape; a name typed by hand stays.
     if (named) {
       obj.name = '';
       obj.name = uniqueName(dieName(spec, die.plan.outcomes));
     }
+    if (dish) addDishes(obj, die, dish.rim, dish.depth);
     if (number && fontReady && obj.solid) numberStamps(obj, die, zero);
+    else if (dish) for (const stamp of obj.stamps) rebuildPreview(obj, stamp);
   } finally {
     setBusy(false);
   }
@@ -2648,13 +2699,15 @@ async function applyGenerated(spec, options) {
   saveModel(obj);
   saveSource(obj);
   saveSession();
-  setStatus('status.regenerated', { name: obj.name, stamps: obj.stamps.length });
+  setStatus('status.regenerated', { name: obj.name, stamps: signCount(obj) });
 }
 
 // Called by the generator dialog with one spec per die.
 async function addGenerated(specs, options) {
   const number = Boolean(options && options.number);
   const zero = Boolean(options && options.zero);
+  const dish = dishOf(options && options.dish);
+  const round = roundOf(options && options.round, Number(specs[0] && specs[0].size) || 20);
   try {
     await enginePromise;
   } catch {
@@ -2669,14 +2722,16 @@ async function addGenerated(specs, options) {
     for (const spec of specs) {
       let die;
       try {
-        die = buildDie(manifoldApi(), spec);
+        die = buildDie(manifoldApi(), { ...spec, round });
       } catch {
         failed += 1;
         continue;
       }
       const { obj } = addObject(dieGeometry(die), dieName(spec, die.plan.outcomes));
-      obj.gen = readGen({ spec, number, zero });
+      obj.gen = readGen({ spec: { ...spec, round }, number, zero, dish });
+      if (dish) addDishes(obj, die, dish.rim, dish.depth);
       if (number && fontReady && obj.solid) numberStamps(obj, die, zero);
+      else if (dish) for (const stamp of obj.stamps) rebuildPreview(obj, stamp);
       made.push(obj);
     }
   } finally {
@@ -2695,7 +2750,7 @@ async function addGenerated(specs, options) {
     saveSource(obj);
   }
   saveSession();
-  const stamps = made.reduce((sum, obj) => sum + obj.stamps.length, 0);
+  const stamps = made.reduce((sum, obj) => sum + signCount(obj), 0);
   if (failed) setStatus('status.generatedPartly', { n: made.length, failed });
   else if (stamps) setStatus('status.generatedNumbered', { n: made.length, stamps });
   else setStatus('status.generated', { n: made.length });

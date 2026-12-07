@@ -2,7 +2,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { t } from './i18n.js?v=16';
+import { t } from './i18n.js?v=18';
 import {
   SHAPES,
   GROUPS,
@@ -15,7 +15,7 @@ import {
   buildDie,
   fitHeight,
   tensLabel,
-} from './dicegen.js?v=16';
+} from './dicegen.js?v=20';
 
 const SETTINGS_KEY = 'dice.gen';
 const MAX_BATCH = 12;
@@ -58,6 +58,16 @@ export function createGenerator({ engine, onAdd, onApply }) {
     double: $('gen-double'),
     number: $('gen-number'),
     zero: $('gen-zero'),
+    dish: $('gen-dish'),
+    dishRow: $('gen-dish-row'),
+    dishRim: $('gen-dish-rim'),
+    dishRimNum: $('gen-dish-rim-num'),
+    dishDepth: $('gen-dish-depth'),
+    dishDepthNum: $('gen-dish-depth-num'),
+    round: $('gen-round'),
+    roundRow: $('gen-round-row'),
+    roundRadius: $('gen-round-radius'),
+    roundNum: $('gen-round-num'),
     info: $('gen-info'),
     note: $('gen-note'),
     add: $('gen-add'),
@@ -97,7 +107,28 @@ export function createGenerator({ engine, onAdd, onApply }) {
       stretch: Number(ui.stretch.value) || 1,
       caps: ui.caps.value,
       options: shapeOptions(),
+      round: ui.round.checked ? roundValue() : 0,
     };
+  }
+
+  function pairValue(range, number, min, max) {
+    const value = Number(number.value);
+    const next = Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : Number(range.value);
+    range.value = String(next);
+    number.value = String(next);
+    return next;
+  }
+
+  function roundValue() {
+    return pairValue(ui.roundRadius, ui.roundNum, 0.1, 12);
+  }
+
+  function dishRim() {
+    return pairValue(ui.dishRim, ui.dishRimNum, 0.1, 20);
+  }
+
+  function dishDepth() {
+    return pairValue(ui.dishDepth, ui.dishDepthNum, 0.02, 10);
   }
 
   function formState() {
@@ -110,6 +141,11 @@ export function createGenerator({ engine, onAdd, onApply }) {
       double: ui.double.checked,
       number: ui.number.checked,
       zero: ui.zero.checked,
+      dish: ui.dish.checked,
+      dishRim: dishRim(),
+      dishDepth: dishDepth(),
+      roundOn: ui.round.checked,
+      round: roundValue(),
       options: JSON.parse(JSON.stringify(optionValues)),
     };
   }
@@ -126,6 +162,20 @@ export function createGenerator({ engine, onAdd, onApply }) {
     if (typeof saved.double === 'boolean') ui.double.checked = saved.double;
     if (typeof saved.number === 'boolean') ui.number.checked = saved.number;
     if (typeof saved.zero === 'boolean') ui.zero.checked = saved.zero;
+    if (typeof saved.dish === 'boolean') ui.dish.checked = saved.dish;
+    if (Number.isFinite(saved.dishRim) && saved.dishRim > 0) {
+      ui.dishRim.value = String(saved.dishRim);
+      ui.dishRimNum.value = String(saved.dishRim);
+    }
+    if (Number.isFinite(saved.dishDepth) && saved.dishDepth > 0) {
+      ui.dishDepth.value = String(saved.dishDepth);
+      ui.dishDepthNum.value = String(saved.dishDepth);
+    }
+    if (typeof saved.roundOn === 'boolean') ui.round.checked = saved.roundOn;
+    if (Number.isFinite(saved.round) && saved.round > 0) {
+      ui.roundRadius.value = String(saved.round);
+      ui.roundNum.value = String(saved.round);
+    }
     if (saved.options && typeof saved.options === 'object') {
       optionValues = {};
       for (const shape of SHAPES) {
@@ -370,6 +420,8 @@ export function createGenerator({ engine, onAdd, onApply }) {
       lines.push(t(plan.forced ? 'gen.info.forced' : 'gen.info.repeat', { n: plan.outcomes, faces: plan.faces, repeat: plan.repeat }));
     } else lines.push(t('gen.info.faces', { faces: plan.faces }));
     if (ui.zero.checked && ui.number.checked) lines.push(t('gen.info.zero'));
+    if (ui.round.checked) lines.push(t('gen.info.round', { r: roundValue() }));
+    if (ui.dish.checked) lines.push(t('gen.info.dish', { rim: dishRim(), depth: dishDepth() }));
     if (plan.faces > 2) {
       if (shape.kind === 'roll') lines.push(t('gen.info.roll'));
       if (shape.kind === 'ends') lines.push(t('gen.info.ends'));
@@ -413,6 +465,8 @@ export function createGenerator({ engine, onAdd, onApply }) {
     const shape = shapeById(ui.shape.value);
     ui.stretchRow.hidden = !shape.stretch;
     ui.capsRow.hidden = !shape.caps;
+    ui.dishRow.hidden = !ui.dish.checked;
+    ui.roundRow.hidden = !ui.round.checked;
     ui.stretchOut.textContent = `×${Number(ui.stretch.value).toFixed(2)}`;
     let parsed = parseCounts(ui.counts.value);
     // One die is being changed, so one count is all that fits.
@@ -457,6 +511,11 @@ export function createGenerator({ engine, onAdd, onApply }) {
         double: Boolean(spec.double),
         number: Boolean(edit.number),
         zero: Boolean(edit.zero),
+        dish: Boolean(edit.dish),
+        dishRim: edit.dish && edit.dish.rim,
+        dishDepth: edit.dish && edit.dish.depth,
+        roundOn: Number(spec.round) > 0,
+        round: Number(spec.round) > 0 ? spec.round : undefined,
         options: { ...optionValues, [spec.shape]: spec.options },
       });
       editing = { name: edit.name };
@@ -491,7 +550,12 @@ export function createGenerator({ engine, onAdd, onApply }) {
     if (state !== 'ok' || !counts.length) return;
     saveSettings();
     const specs = counts.map(specFor);
-    const options = { number: ui.number.checked, zero: ui.zero.checked };
+    const options = {
+      number: ui.number.checked,
+      zero: ui.zero.checked,
+      dish: ui.dish.checked ? { rim: dishRim(), depth: dishDepth() } : null,
+      round: ui.round.checked ? roundValue() : 0,
+    };
     const apply = Boolean(editing);
     close();
     if (apply) onApply(specs[0], options);
@@ -535,7 +599,17 @@ export function createGenerator({ engine, onAdd, onApply }) {
     buildOptionRows();
     onEdit();
   });
-  for (const input of [ui.caps, ui.double, ui.number, ui.zero]) input.addEventListener('change', onEdit);
+  for (const input of [ui.caps, ui.double, ui.number, ui.zero, ui.dish, ui.round]) input.addEventListener('change', onEdit);
+  const bindPair = (range, number) => {
+    range.addEventListener('input', () => {
+      number.value = range.value;
+      onEdit();
+    });
+    number.addEventListener('input', onEdit);
+  };
+  bindPair(ui.dishRim, ui.dishRimNum);
+  bindPair(ui.dishDepth, ui.dishDepthNum);
+  bindPair(ui.roundRadius, ui.roundNum);
   for (const input of [ui.counts, ui.stretch]) input.addEventListener('input', onEdit);
   ui.counts.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {

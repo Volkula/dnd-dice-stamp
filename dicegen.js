@@ -2304,14 +2304,14 @@ export function buildDie(api, spec) {
     const { solid, faces, copies = [] } = BUILDERS[plan.shape](kit, plan, settings);
     const status = solid.status();
     if (status !== 'NoError') throw new Error(`die solid: ${status}`);
-    const mesh = solid.getMesh();
-    const stride = mesh.numProp;
-    const count = mesh.vertProperties.length / stride;
+    const sharp = solid.getMesh();
+    const sharpStride = sharp.numProp;
+    const sharpCount = sharp.vertProperties.length / sharpStride;
     const low = [Infinity, Infinity, Infinity];
     const high = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < sharpCount; i++) {
       for (let axis = 0; axis < 3; axis++) {
-        const value = mesh.vertProperties[i * stride + axis];
+        const value = sharp.vertProperties[i * sharpStride + axis];
         if (value < low[axis]) low[axis] = value;
         if (value > high[axis]) high[axis] = value;
       }
@@ -2321,16 +2321,52 @@ export function buildDie(api, spec) {
     const scale = size / extent;
     const middle = [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2];
     const place = (p) => [(p[0] - middle[0]) * scale, (p[1] - middle[1]) * scale, (p[2] - middle[2]) * scale];
-
+    // A sphere swept around the sharp die rounds every corner. The sweep grows the die, so it is
+    // scaled back and the fillet comes out at the asked radius. Flat faces stay flat and move out
+    // along their normal; the numbers land on that new floor.
+    const asked = Math.max(0, Number(spec.round) || 0);
+    const radius = asked > 0.05 && size > asked * 4 ? Math.min(asked, size * 0.2) : 0;
+    let mesh = sharp;
+    let faceScale = 1;
+    let lift = 0;
+    if (radius > 0) {
+      try {
+        const rs = (radius * size) / (size - 2 * radius);
+        const placedSolid = kit.keep(kit.keep(solid.scale(scale)).translate(
+          -middle[0] * scale, -middle[1] * scale, -middle[2] * scale,
+        ));
+        const sphere = kit.keep(kit.api.Manifold.sphere(rs, 12));
+        const grown = kit.keep(placedSolid.minkowskiSum(sphere));
+        if (grown.status() === 'NoError') {
+          const k = size / (size + 2 * rs);
+          const rounded = kit.keep(grown.scale(k));
+          if (rounded.status() === 'NoError') {
+            mesh = rounded.getMesh();
+            faceScale = k;
+            lift = k * rs;
+          }
+        }
+      } catch {
+        mesh = sharp;
+        faceScale = 1;
+        lift = 0;
+      }
+    }
+    const roundedMesh = mesh !== sharp;
+    const stride = mesh.numProp;
+    const count = mesh.vertProperties.length / stride;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
-      const p = place([mesh.vertProperties[i * stride], mesh.vertProperties[i * stride + 1], mesh.vertProperties[i * stride + 2]]);
-      positions.set(p, i * 3);
+      const raw = [mesh.vertProperties[i * stride], mesh.vertProperties[i * stride + 1], mesh.vertProperties[i * stride + 2]];
+      positions.set(roundedMesh ? raw : place(raw), i * 3);
     }
     const labels = numberFaces(faces, plan.outcomes);
     const placed = (face, label) => {
-      const polygon = face.polygon.map(place);
       const normal = unit(face.normal);
+      const polygon = face.polygon.map((p) => {
+        const q = place(p);
+        return [q[0] * faceScale + normal[0] * lift, q[1] * faceScale + normal[1] * lift, q[2] * faceScale + normal[2] * lift];
+      });
       return { normal, polygon, up: unit(face.up), center: centroid(polygon, normal), label };
     };
     return {

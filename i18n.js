@@ -1,4 +1,4 @@
-import { STRINGS } from './strings.js?v=17';
+import { STRINGS } from './strings.js?v=18';
 
 export const LANGS = [
   ['ru', 'Русский'],
